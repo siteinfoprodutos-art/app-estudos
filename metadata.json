@@ -1,0 +1,6 @@
+{
+  "name": "AL Studio Foco",
+  "description": "Aplicativo mobile-first para jovens e estudantes organizarem estudos, tarefas, provas, cronômetro de foco e progresso com armazenamento local.",
+  "requestFramePermissions": ["notifications"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
