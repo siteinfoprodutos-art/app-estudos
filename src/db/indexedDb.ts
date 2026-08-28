@@ -22,8 +22,13 @@ export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'dark',
   soundEnabled: true,
   soundVolume: 0.8,
+  soundType: 'sino',
   notificationsEnabled: false,
   onboardingCompleted: true,
+  defaultFocusMinutes: 25,
+  defaultShortBreakMinutes: 5,
+  defaultLongBreakMinutes: 15,
+  autoStartBreaks: false,
 };
 
 function getTodayString(): string {
@@ -230,6 +235,16 @@ function deleteFromStore(db: IDBDatabase, storeName: string, key: IDBValidKey): 
   });
 }
 
+function clearStore(db: IDBDatabase, storeName: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    const request = store.clear();
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+
 // --- Specific CRUD Exports ---
 
 export async function dbSaveTask(task: Task): Promise<void> {
@@ -318,6 +333,28 @@ export async function dbSaveSettings(settings: UserSettings): Promise<void> {
 
 // --- Backup & Restore ---
 
+export interface BackupValidationResult {
+  isValid: boolean;
+  error?: string;
+  summary?: {
+    appName: string;
+    version: number;
+    exportDate?: string;
+    userName?: string;
+    tasksCount: number;
+    sessionsCount: number;
+    eventsCount: number;
+    categoriesCount: number;
+  };
+  validatedPayload?: {
+    tasks: Task[];
+    categories: Category[];
+    focus_sessions: FocusSession[];
+    events: PlanningEvent[];
+    settings: UserSettings;
+  };
+}
+
 export async function exportAllData(): Promise<string> {
   const db = await openDB();
   const tasks = await getAllFromStore<Task>(db, 'tasks');
@@ -325,65 +362,194 @@ export async function exportAllData(): Promise<string> {
   const focus_sessions = await getAllFromStore<FocusSession>(db, 'focus_sessions');
   const events = await getAllFromStore<PlanningEvent>(db, 'events');
   const settingsObj = await getFromStore<{ key: string; value: UserSettings }>(db, 'settings', 'user_config');
+  const settings = settingsObj ? settingsObj.value : DEFAULT_SETTINGS;
 
   const exportPayload = {
-    version: 1,
     appName: 'AL Studio Foco',
-    category: 'AL Studio Jovem',
+    version: 1,
+    ecosystem: 'AL Studio Jovem',
     exportDate: new Date().toISOString(),
+    summary: {
+      tasksCount: tasks.length,
+      sessionsCount: focus_sessions.length,
+      eventsCount: events.length,
+      categoriesCount: categories.length,
+      userName: settings.userName,
+    },
     data: {
       tasks,
       categories,
       focus_sessions,
       events,
-      settings: settingsObj ? settingsObj.value : DEFAULT_SETTINGS,
+      settings,
     },
   };
 
   return JSON.stringify(exportPayload, null, 2);
 }
 
-export async function importAllData(jsonString: string): Promise<boolean> {
+/**
+ * Validates a backup JSON string without modifying any database content
+ */
+export function validateBackupData(jsonString: string): BackupValidationResult {
   try {
-    const parsed = JSON.parse(jsonString);
-    if (!parsed.data) {
-      throw new Error('Arquivo de backup inválido.');
+    if (!jsonString || typeof jsonString !== 'string') {
+      return { isValid: false, error: 'O arquivo selecionado está vazio.' };
     }
 
-    const db = await openDB();
-    const { tasks, categories, focus_sessions, events, settings } = parsed.data;
+    let parsed: any;
+    try {
+      parsed = JSON.parse(jsonString);
+    } catch {
+      return { isValid: false, error: 'O arquivo não é um JSON válido. Verifique se o arquivo não foi corrompido.' };
+    }
 
-    if (Array.isArray(categories)) {
-      for (const cat of categories) {
+    if (!parsed || typeof parsed !== 'object') {
+      return { isValid: false, error: 'Estrutura do arquivo de backup não reconhecida.' };
+    }
+
+    // Support both direct data and wrapped data
+    const data = parsed.data || parsed;
+
+    if (!data || typeof data !== 'object') {
+      return { isValid: false, error: 'Não foi possível encontrar os dados no arquivo de backup.' };
+    }
+
+    // Verify presence of at least some expected properties
+    const hasTasks = Array.isArray(data.tasks);
+    const hasCategories = Array.isArray(data.categories);
+    const hasSessions = Array.isArray(data.focus_sessions || data.sessions);
+    const hasEvents = Array.isArray(data.events);
+    const hasSettings = Boolean(data.settings && typeof data.settings === 'object');
+
+    if (!hasTasks && !hasCategories && !hasSessions && !hasEvents && !hasSettings) {
+      return {
+        isValid: false,
+        error: 'O arquivo JSON não contém dados compatíveis com o AL Studio Foco (tarefas, sessões, categorias, eventos ou configurações).',
+      };
+    }
+
+    const tasks: Task[] = Array.isArray(data.tasks) ? data.tasks : [];
+    const categories: Category[] = Array.isArray(data.categories) ? data.categories : [];
+    const focus_sessions: FocusSession[] = Array.isArray(data.focus_sessions)
+      ? data.focus_sessions
+      : Array.isArray(data.sessions)
+      ? data.sessions
+      : [];
+    const events: PlanningEvent[] = Array.isArray(data.events) ? data.events : [];
+    const settings: UserSettings = data.settings && typeof data.settings === 'object'
+      ? { ...DEFAULT_SETTINGS, ...data.settings }
+      : DEFAULT_SETTINGS;
+
+    return {
+      isValid: true,
+      summary: {
+        appName: parsed.appName || 'AL Studio Foco',
+        version: parsed.version || 1,
+        exportDate: parsed.exportDate || parsed.exportedAt || new Date().toISOString(),
+        userName: settings.userName || 'Estudante',
+        tasksCount: tasks.length,
+        sessionsCount: focus_sessions.length,
+        eventsCount: events.length,
+        categoriesCount: categories.length,
+      },
+      validatedPayload: {
+        tasks,
+        categories,
+        focus_sessions,
+        events,
+        settings,
+      },
+    };
+  } catch (err) {
+    return {
+      isValid: false,
+      error: `Erro ao analisar o arquivo: ${err instanceof Error ? err.message : 'Falha desconhecida'}`,
+    };
+  }
+}
+
+/**
+ * Restores validated data into IndexedDB safely
+ */
+export async function restoreBackupData(
+  payload: {
+    tasks: Task[];
+    categories: Category[];
+    focus_sessions: FocusSession[];
+    events: PlanningEvent[];
+    settings: UserSettings;
+  },
+  wipeExisting: boolean = true
+): Promise<boolean> {
+  try {
+    const db = await openDB();
+
+    if (wipeExisting) {
+      // Clear stores non-destructively
+      await clearStore(db, 'categories');
+      await clearStore(db, 'tasks');
+      await clearStore(db, 'focus_sessions');
+      await clearStore(db, 'events');
+    }
+
+    // Insert categories
+    if (payload.categories && payload.categories.length > 0) {
+      for (const cat of payload.categories) {
+        if (cat && cat.id) {
+          await putToStore(db, 'categories', cat);
+        }
+      }
+    } else if (wipeExisting) {
+      // Restore default categories if none in backup
+      for (const cat of DEFAULT_CATEGORIES) {
         await putToStore(db, 'categories', cat);
       }
     }
 
-    if (Array.isArray(tasks)) {
-      for (const t of tasks) {
-        await putToStore(db, 'tasks', t);
+    // Insert tasks
+    if (payload.tasks && payload.tasks.length > 0) {
+      for (const t of payload.tasks) {
+        if (t && t.id) {
+          await putToStore(db, 'tasks', t);
+        }
       }
     }
 
-    if (Array.isArray(focus_sessions)) {
-      for (const s of focus_sessions) {
-        await putToStore(db, 'focus_sessions', s);
+    // Insert focus sessions
+    if (payload.focus_sessions && payload.focus_sessions.length > 0) {
+      for (const s of payload.focus_sessions) {
+        if (s && s.id) {
+          await putToStore(db, 'focus_sessions', s);
+        }
       }
     }
 
-    if (Array.isArray(events)) {
-      for (const ev of events) {
-        await putToStore(db, 'events', ev);
+    // Insert events
+    if (payload.events && payload.events.length > 0) {
+      for (const ev of payload.events) {
+        if (ev && ev.id) {
+          await putToStore(db, 'events', ev);
+        }
       }
     }
 
-    if (settings) {
-      await putToStore(db, 'settings', { key: 'user_config', value: settings });
+    // Update settings
+    if (payload.settings) {
+      await putToStore(db, 'settings', { key: 'user_config', value: payload.settings });
     }
 
     return true;
   } catch (err) {
-    console.error('Falha ao restaurar backup:', err);
+    console.error('Falha ao restaurar dados no IndexedDB:', err);
     return false;
   }
+}
+
+export async function importAllData(jsonString: string): Promise<boolean> {
+  const validation = validateBackupData(jsonString);
+  if (!validation.isValid || !validation.validatedPayload) {
+    return false;
+  }
+  return restoreBackupData(validation.validatedPayload, true);
 }

@@ -274,7 +274,7 @@ export const FocusView: React.FC<FocusViewProps> = ({
 
     // Audio & notifications & confetti
     if (soundEnabled) {
-      playFocusCompleteSound(settings.soundVolume ?? 0.8);
+      playFocusCompleteSound(settings.soundVolume ?? 0.8, settings.soundType ?? 'sino');
     }
 
     if (settings.notificationsEnabled) {

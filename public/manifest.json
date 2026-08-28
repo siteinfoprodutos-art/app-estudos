@@ -1,17 +1,51 @@
 {
-  "short_name": "AL Foco",
   "name": "AL Studio Foco",
-  "description": "Organização de estudos, tarefas, provas e foco para jovens e estudantes.",
+  "short_name": "AL Foco",
+  "description": "Aplicativo para jovens e estudantes organizarem estudos, tarefas, provas e sessões de foco com armazenamento offline.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#020617",
+  "theme_color": "#4f46e5",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "categories": ["education", "productivity"],
   "icons": [
     {
       "src": "/icon.svg",
       "type": "image/svg+xml",
-      "sizes": "512x512"
+      "sizes": "192x192 512x512",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "type": "image/svg+xml",
+      "sizes": "192x192 512x512",
+      "purpose": "maskable"
     }
   ],
-  "start_url": "/",
-  "background_color": "#090d16",
-  "theme_color": "#4f46e5",
-  "display": "standalone",
-  "orientation": "portrait"
+  "shortcuts": [
+    {
+      "name": "Começar Foco",
+      "short_name": "Foco",
+      "description": "Iniciar cronômetro de estudo",
+      "url": "/?tab=focus",
+      "icons": [{ "src": "/icon.svg", "sizes": "192x192" }]
+    },
+    {
+      "name": "Minhas Tarefas",
+      "short_name": "Tarefas",
+      "description": "Ver lista de tarefas escolares",
+      "url": "/?tab=tasks",
+      "icons": [{ "src": "/icon.svg", "sizes": "192x192" }]
+    },
+    {
+      "name": "Meu Progresso",
+      "short_name": "Progresso",
+      "description": "Ver metas e estatísticas",
+      "url": "/?tab=progress",
+      "icons": [{ "src": "/icon.svg", "sizes": "192x192" }]
+    }
+  ]
 }

@@ -33,15 +33,41 @@ import { PlanningView } from './components/PlanningView';
 import { ProgressView } from './components/ProgressView';
 import { SettingsModal } from './components/SettingsModal';
 import { CategoryModal } from './components/CategoryModal';
+import { PwaInstallBanner } from './components/PwaInstallBanner';
+import { ToastContainer, ToastMessage, ToastType } from './components/Toast';
 
 export default function App() {
-  const [currentTab, setCurrentTab] = useState<TabType>('dashboard');
+  const [currentTab, setCurrentTab] = useState<TabType>(() => {
+    // Check URL parameters for PWA shortcut links
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get('tab') as TabType | null;
+      if (tabParam && ['dashboard', 'tasks', 'focus', 'planning', 'progress'].includes(tabParam)) {
+        return tabParam;
+      }
+    }
+    return 'dashboard';
+  });
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [sessions, setSessions] = useState<FocusSession[]>([]);
   const [events, setEvents] = useState<PlanningEvent[]>([]);
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const showToast = (message: string, type: ToastType = 'success', title?: string) => {
+    const id = `toast-${Date.now()}-${Math.random()}`;
+    const newToast: ToastMessage = { id, message, type, title };
+    setToasts((prev) => [...prev.slice(-3), newToast]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3800);
+  };
+
+  const dismissToast = (id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  };
 
   // Focus link state
   const [focusedTaskId, setFocusedTaskId] = useState<string | undefined>(undefined);
@@ -69,6 +95,36 @@ export default function App() {
     loadData();
   }, []);
 
+  // Synchronize Theme (Light / Dark / System)
+  useEffect(() => {
+    const applyTheme = () => {
+      const root = document.documentElement;
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      const isDark =
+        settings.theme === 'dark' ||
+        (settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+      if (isDark) {
+        root.classList.add('dark');
+        root.classList.remove('light');
+        if (themeMeta) themeMeta.setAttribute('content', '#020617');
+      } else {
+        root.classList.add('light');
+        root.classList.remove('dark');
+        if (themeMeta) themeMeta.setAttribute('content', '#f8fafc');
+      }
+    };
+
+    applyTheme();
+
+    if (settings.theme === 'system') {
+      const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+      const handleChange = () => applyTheme();
+      mediaQuery.addEventListener('change', handleChange);
+      return () => mediaQuery.removeEventListener('change', handleChange);
+    }
+  }, [settings.theme]);
+
   // Compute live KPI metrics
   const streak = calculateDailyStreak(sessions, tasks);
   const todayStudyMinutes = getTodayStudyMinutes(sessions);
@@ -77,6 +133,7 @@ export default function App() {
   // Task handlers
   const handleSaveTask = async (task: Task) => {
     try {
+      const isExisting = tasks.some((t) => t.id === task.id);
       await dbSaveTask(task);
       setTasks((prev) => {
         const exists = prev.some((t) => t.id === task.id);
@@ -85,8 +142,13 @@ export default function App() {
         }
         return [task, ...prev];
       });
+      showToast(
+        isExisting ? 'Tarefa atualizada com sucesso.' : 'Tarefa criada com sucesso! 📝',
+        'success'
+      );
     } catch (err) {
       console.error('Erro ao salvar tarefa:', err);
+      showToast('Não foi possível salvar a tarefa. Tente novamente.', 'error');
     }
   };
 
@@ -94,14 +156,26 @@ export default function App() {
     const task = tasks.find((t) => t.id === taskId);
     if (!task) return;
 
-    const newStatus = task.status === 'pendente' ? 'concluida' : 'pendente';
+    const isCompleting = task.status === 'pendente';
+    const newStatus = isCompleting ? 'concluida' : 'pendente';
     const updatedTask: Task = {
       ...task,
       status: newStatus,
       completedAt: newStatus === 'concluida' ? new Date().toISOString() : undefined,
     };
 
-    await handleSaveTask(updatedTask);
+    try {
+      await dbSaveTask(updatedTask);
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updatedTask : t)));
+      if (isCompleting) {
+        showToast('Tarefa concluída! 🎉', 'achievement');
+      } else {
+        showToast('Tarefa marcada como pendente.', 'info');
+      }
+    } catch (err) {
+      console.error('Erro ao alternar status da tarefa:', err);
+      showToast('Não foi possível atualizar a tarefa.', 'error');
+    }
   };
 
   const handleCompleteTaskDirectly = async (taskId: string) => {
@@ -112,21 +186,31 @@ export default function App() {
       status: 'concluida',
       completedAt: new Date().toISOString(),
     };
-    await handleSaveTask(updatedTask);
+    try {
+      await dbSaveTask(updatedTask);
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? updatedTask : t)));
+      showToast('Tarefa concluída! 🎉', 'achievement');
+    } catch (err) {
+      console.error('Erro ao concluir tarefa:', err);
+      showToast('Não foi possível concluir a tarefa.', 'error');
+    }
   };
 
   const handleDeleteTask = async (taskId: string) => {
     try {
       await dbDeleteTask(taskId);
       setTasks((prev) => prev.filter((t) => t.id !== taskId));
+      showToast('Item excluído.', 'info');
     } catch (err) {
       console.error('Erro ao excluir tarefa:', err);
+      showToast('Não foi possível excluir o item.', 'error');
     }
   };
 
   const handleStartFocusOnTask = (task: Task) => {
     setFocusedTaskId(task.id);
     setCurrentTab('focus');
+    showToast(`Iniciando foco em: ${task.title}`, 'info');
   };
 
   // Category handlers
@@ -140,8 +224,10 @@ export default function App() {
         }
         return [...prev, cat];
       });
+      showToast('Matéria salva com sucesso! 🏷️', 'success');
     } catch (err) {
       console.error('Erro ao salvar categoria:', err);
+      showToast('Não foi possível salvar a matéria.', 'error');
     }
   };
 
@@ -149,8 +235,10 @@ export default function App() {
     try {
       await dbDeleteCategory(catId);
       setCategories((prev) => prev.filter((c) => c.id !== catId));
+      showToast('Matéria removida.', 'info');
     } catch (err) {
       console.error('Erro ao deletar categoria:', err);
+      showToast('Não foi possível remover a matéria.', 'error');
     }
   };
 
@@ -159,8 +247,17 @@ export default function App() {
     try {
       await dbSaveFocusSession(session);
       setSessions((prev) => [...prev, session]);
+
+      const goalMin = Math.max(1, settings.dailyGoalMinutes || 60);
+      const totalToday = getTodayStudyMinutes([...sessions, session]);
+      if (totalToday >= goalMin) {
+        showToast('Meta diária de foco alcançada! 🏆', 'achievement', 'Parabéns!');
+      } else {
+        showToast('Sessão de foco registrada com sucesso! ⏱️', 'success');
+      }
     } catch (err) {
       console.error('Erro ao salvar sessão de foco:', err);
+      showToast('Não foi possível registrar a sessão de foco.', 'error');
     }
   };
 
@@ -175,8 +272,10 @@ export default function App() {
         }
         return [...prev, event];
       });
+      showToast('Evento salvo com sucesso! 📅', 'success');
     } catch (err) {
       console.error('Erro ao salvar evento:', err);
+      showToast('Não foi possível salvar o evento.', 'error');
     }
   };
 
@@ -184,8 +283,10 @@ export default function App() {
     try {
       await dbDeleteEvent(eventId);
       setEvents((prev) => prev.filter((e) => e.id !== eventId));
+      showToast('Evento excluído.', 'info');
     } catch (err) {
       console.error('Erro ao excluir evento:', err);
+      showToast('Não foi possível excluir o evento.', 'error');
     }
   };
 
@@ -194,8 +295,10 @@ export default function App() {
     try {
       await dbSaveSettings(newSettings);
       setSettings(newSettings);
+      showToast('Configurações salvas com sucesso.', 'success');
     } catch (err) {
       console.error('Erro ao salvar configurações:', err);
+      showToast('Não foi possível salvar as configurações.', 'error');
     }
   };
 
@@ -212,26 +315,38 @@ export default function App() {
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
+      showToast('Backup dos dados exportado com sucesso! 💾', 'success');
     } catch (err) {
       console.error('Erro ao exportar backup:', err);
+      showToast('Falha ao exportar backup.', 'error');
     }
   };
 
   const handleImportBackup = async (jsonString: string): Promise<boolean> => {
-    return await importAllData(jsonString);
+    const success = await importAllData(jsonString);
+    if (success) {
+      showToast('Backup restaurado com sucesso! 🔄', 'success');
+    }
+    return success;
   };
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center space-y-4 text-white p-4">
-        <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-indigo-500 to-cyan-400 p-0.5 animate-spin">
-          <div className="w-full h-full bg-slate-950 rounded-[14px] flex items-center justify-center text-xl font-black">
-            ⚡
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center space-y-4 text-white p-6">
+        <div className="relative flex items-center justify-center">
+          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-indigo-500 via-purple-500 to-cyan-400 p-0.5 shadow-2xl shadow-indigo-500/30 animate-pulse">
+            <div className="w-full h-full bg-slate-950 rounded-[14px] flex items-center justify-center text-2xl font-black">
+              ⚡
+            </div>
           </div>
         </div>
-        <div className="text-center">
-          <h2 className="text-lg font-bold font-heading">AL Studio Foco</h2>
-          <p className="text-xs text-slate-400">Carregando seus estudos...</p>
+        <div className="text-center space-y-1">
+          <h1 className="text-xl font-extrabold font-heading tracking-tight text-white">
+            AL Studio Foco
+          </h1>
+          <p className="text-xs text-indigo-300 font-medium">
+            Preparando seu espaço de foco...
+          </p>
         </div>
       </div>
     );
@@ -249,6 +364,9 @@ export default function App() {
 
       {/* Main Content View with animated transition */}
       <main className="flex-1 w-full px-4 pt-3 max-w-2xl mx-auto">
+        {/* PWA Install Banner */}
+        <PwaInstallBanner />
+
         <AnimatePresence mode="wait">
           {currentTab === 'dashboard' && (
             <motion.div
@@ -371,6 +489,10 @@ export default function App() {
       {isSettingsOpen && (
         <SettingsModal
           settings={settings}
+          categories={categories}
+          tasks={tasks}
+          sessions={sessions}
+          events={events}
           onSaveSettings={handleSaveSettings}
           onExportBackup={handleExportBackup}
           onImportBackup={handleImportBackup}
@@ -387,6 +509,9 @@ export default function App() {
           onClose={() => setIsCategoryModalOpen(false)}
         />
       )}
+
+      {/* Global User Toast Feedback Container */}
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

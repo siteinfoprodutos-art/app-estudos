@@ -71,6 +71,8 @@ export interface PlanningEvent {
   createdAt: string;
 }
 
+export type SoundType = 'sino' | 'digital' | 'zen' | 'energia';
+
 export interface UserSettings {
   userName: string;
   avatar: string; // avatar identifier or emoji or dataUrl
@@ -79,8 +81,13 @@ export interface UserSettings {
   theme: 'light' | 'dark' | 'system';
   soundEnabled: boolean;
   soundVolume: number; // 0 to 1
+  soundType?: SoundType;
   notificationsEnabled: boolean;
   onboardingCompleted: boolean;
+  defaultFocusMinutes?: number;
+  defaultShortBreakMinutes?: number;
+  defaultLongBreakMinutes?: number;
+  autoStartBreaks?: boolean;
 }
 
 export interface AchievementBadge {
